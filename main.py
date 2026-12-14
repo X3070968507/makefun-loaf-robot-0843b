@@ -252,6 +252,10 @@ def draw():
     for sx, sy in ((400, 232), (512, 214), (624, 226)):
         cv.line(sx - 38, sy + 14, sx + 38, sy - 14, 17, CRUST_D)
         cv.line(sx - 34, sy + 8, sx + 34, sy - 18, 9, (255, 236, 200))
+    # fresh-baked steam curls rising off the crust
+    for sx, sy in ((452, 128), (566, 112), (664, 136)):
+        cv.arc(sx, sy, 22, 200, 340, 9, WHITE)
+        cv.arc(sx + 8, sy - 34, 16, 20, 170, 8, (255, 248, 232))
     # motion / wobble marks: it is about to slide
     for mx, my in ((872, 250), (898, 300), (866, 200)):
         cv.arc(mx, my, 26, -60, 60, 9, RED)
@@ -264,6 +268,11 @@ def draw():
         cv.circle(fx + fr, fy + 8, fr * 0.66, FLOUR)
         cv.circle(fx - fr, fy + 10, fr * 0.6, FLOUR)
 
+    # celebratory sparkles around the hoisted loaf
+    for px, py in ((196, 168), (848, 150), (512, 74), (116, 262), (928, 452)):
+        cv.line(px - 18, py, px + 18, py, 7, YELLOW)
+        cv.line(px, py - 18, px, py + 18, 7, YELLOW)
+        cv.circle(px, py, 6, WHITE)
     # --- caption --------------------------------------------------------
     cv.rrect(212, 922, 812, 1002, 20, DARK)
     draw_text(cv, "LOAF ACHIEVED.", 512, 940, 6, YELLOW)

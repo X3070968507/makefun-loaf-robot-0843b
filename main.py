@@ -1,311 +1,358 @@
 #!/usr/bin/env python3
-"""Loaf Achieved: a flour-dusted robot's first sourdough.
+"""A flour-dusted robot proudly hoists its first, very lopsided sourdough.
 
-Pure-stdlib 1024x1024 PNG. No PIL / third-party dependency: shapes are
-rasterised into an RGB buffer and encoded with zlib + struct.
-Writes /output/entry.png, falling back to ./output/entry.png.
+The picture is painted from flat geometric shapes into an RGB byte buffer
+and encoded as a 1024x1024 PNG using only zlib/struct from the standard
+library.  Output goes to /output/entry.png when that directory is writable,
+otherwise to ./output/entry.png relative to the working directory.
 """
+
 import math
 import os
 import struct
 import zlib
 
-W = H = 1024
+SIZE = 1024
 
-# palette
-CREAM = (255, 227, 179)
-WALL = (250, 205, 150)
-TILE = (238, 183, 124)
-WOOD = (146, 90, 52)
-WOOD_D = (110, 63, 36)
-TEAL = (43, 156, 158)
-TEAL_D = (27, 105, 112)
-STEEL = (196, 222, 222)
-DARK = (38, 42, 52)
-WHITE = (255, 252, 245)
+# Warm kitchen palette plus the robot's teal-and-steel colours.
+WALL = (247, 203, 148)
+GROUT = (232, 174, 116)
+COUNTER = (150, 94, 54)
+COUNTER_DARK = (105, 61, 34)
+SKY = (168, 220, 236)
+SUN = (252, 198, 74)
+LEAF = (92, 154, 88)
+TEAL = (38, 150, 154)
+TEAL_DARK = (24, 102, 110)
+STEEL = (198, 224, 222)
+FACE = (234, 247, 244)
+INK = (36, 40, 52)
+PAPER = (255, 251, 242)
 FLOUR = (255, 255, 255)
-CRUST = (205, 126, 48)
-CRUST_D = (160, 84, 30)
-CRUST_L = (238, 171, 82)
-GLOW = (110, 240, 230)
-PINK = (244, 150, 140)
-RED = (205, 70, 60)
-GREEN = (96, 160, 90)
-YELLOW = (250, 196, 70)
+CRUST = (207, 128, 49)
+CRUST_DARK = (158, 82, 29)
+CRUST_LIGHT = (240, 174, 84)
+CRUMB = (255, 238, 202)
+GLOW = (112, 242, 228)
+BLUSH = (245, 151, 140)
+BERRY = (205, 70, 60)
+GOLD = (250, 196, 70)
 
 
-class Canvas:
-    def __init__(self):
-        self.px = bytearray(W * H * 3)
+class Raster:
+    """Minimal RGB canvas: every primitive paints whole scanline spans."""
 
-    def set(self, x, y, c):
-        if 0 <= x < W and 0 <= y < H:
-            i = (y * W + x) * 3
-            self.px[i:i + 3] = bytes(c)
+    def __init__(self, width=SIZE, height=SIZE):
+        self.width = width
+        self.height = height
+        self.pixels = bytearray(width * height * 3)
 
-    def rect(self, x0, y0, x1, y1, c):
-        x0, x1 = max(0, int(x0)), min(W, int(x1))
-        y0, y1 = max(0, int(y0)), min(H, int(y1))
-        row = bytes(c) * max(0, x1 - x0)
-        for y in range(y0, y1):
-            i = (y * W + x0) * 3
-            self.px[i:i + len(row)] = row
+    def span(self, x_from, x_to, y, colour):
+        """Paint one horizontal run, clipped to the canvas."""
+        if not 0 <= y < self.height:
+            return
+        left = max(0, int(round(x_from)))
+        right = min(self.width, int(round(x_to)))
+        if right <= left:
+            return
+        start = (y * self.width + left) * 3
+        self.pixels[start:start + (right - left) * 3] = bytes(colour) * (right - left)
 
-    def ellipse(self, cx, cy, rx, ry, c):
-        for y in range(int(cy - ry), int(cy + ry) + 1):
-            if not 0 <= y < H:
+    def box(self, x0, y0, x1, y1, colour):
+        for y in range(int(y0), int(y1)):
+            self.span(x0, x1, y, colour)
+
+    def oval(self, cx, cy, radius_x, radius_y, colour):
+        for y in range(int(cy - radius_y), int(cy + radius_y) + 1):
+            fraction = (y - cy) / radius_y
+            if abs(fraction) >= 1:
                 continue
-            t = (y - cy) / ry
-            if abs(t) > 1:
-                continue
-            dx = rx * math.sqrt(1 - t * t)
-            self.rect(cx - dx, y, cx + dx, y + 1, c)
+            half = radius_x * math.sqrt(1.0 - fraction * fraction)
+            self.span(cx - half, cx + half, y, colour)
 
-    def circle(self, cx, cy, r, c):
-        self.ellipse(cx, cy, r, r, c)
+    def disc(self, cx, cy, radius, colour):
+        self.oval(cx, cy, radius, radius, colour)
 
-    def rrect(self, x0, y0, x1, y1, r, c):
-        self.rect(x0 + r, y0, x1 - r, y1, c)
-        self.rect(x0, y0 + r, x1, y1 - r, c)
-        for cx, cy in ((x0 + r, y0 + r), (x1 - r, y0 + r),
-                       (x0 + r, y1 - r), (x1 - r, y1 - r)):
-            self.circle(cx, cy, r, c)
+    def rounded_box(self, x0, y0, x1, y1, radius, colour):
+        self.box(x0 + radius, y0, x1 - radius, y1, colour)
+        self.box(x0, y0 + radius, x1, y1 - radius, colour)
+        for cx, cy in ((x0 + radius, y0 + radius), (x1 - radius, y0 + radius),
+                       (x0 + radius, y1 - radius), (x1 - radius, y1 - radius)):
+            self.disc(cx, cy, radius, colour)
 
-    def poly(self, pts, c):
-        ys = [p[1] for p in pts]
-        for y in range(max(0, int(min(ys))), min(H, int(max(ys)) + 1)):
-            xs = []
-            n = len(pts)
-            for i in range(n):
-                x1, y1 = pts[i]
-                x2, y2 = pts[(i + 1) % n]
+    def polygon(self, points, colour):
+        """Even-odd scanline fill for a simple polygon."""
+        top = max(0, int(min(p[1] for p in points)))
+        bottom = min(self.height - 1, int(max(p[1] for p in points)))
+        count = len(points)
+        for y in range(top, bottom + 1):
+            crossings = []
+            for i in range(count):
+                x1, y1 = points[i]
+                x2, y2 = points[(i + 1) % count]
                 if (y1 <= y < y2) or (y2 <= y < y1):
-                    xs.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
-            xs.sort()
-            for i in range(0, len(xs) - 1, 2):
-                self.rect(xs[i], y, xs[i + 1], y + 1, c)
+                    crossings.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+            crossings.sort()
+            for i in range(0, len(crossings) - 1, 2):
+                self.span(crossings[i], crossings[i + 1], y, colour)
 
-    def line(self, x1, y1, x2, y2, w, c):
+    def stroke(self, x1, y1, x2, y2, width, colour):
+        """Thick line built from overlapping discs along the segment."""
         steps = max(2, int(math.hypot(x2 - x1, y2 - y1)))
         for i in range(steps + 1):
             t = i / steps
-            self.circle(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, w / 2, c)
+            self.disc(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, width / 2, colour)
 
-    def arc(self, cx, cy, r, a0, a1, w, c):
-        steps = 90
-        prev = None
-        for i in range(steps + 1):
-            a = math.radians(a0 + (a1 - a0) * i / steps)
-            p = (cx + r * math.cos(a), cy + r * math.sin(a))
-            if prev:
-                self.line(prev[0], prev[1], p[0], p[1], w, c)
-            prev = p
+    def arc(self, cx, cy, radius, start_deg, end_deg, width, colour):
+        previous = None
+        for i in range(73):
+            angle = math.radians(start_deg + (end_deg - start_deg) * i / 72)
+            point = (cx + radius * math.cos(angle), cy + radius * math.sin(angle))
+            if previous is not None:
+                self.stroke(previous[0], previous[1], point[0], point[1], width, colour)
+            previous = point
+
+    def blotch(self, cx, cy, radius, colour):
+        """Irregular flour patch: a squashed oval with two satellite lobes."""
+        self.oval(cx, cy, radius, radius * 0.58, colour)
+        self.oval(cx - radius * 0.55, cy + radius * 0.18, radius * 0.55, radius * 0.34, colour)
+        self.oval(cx + radius * 0.6, cy + radius * 0.12, radius * 0.5, radius * 0.3, colour)
 
 
-# tiny 5x7 bitmap font, only the glyphs the caption needs
-FONT = {
-    "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-    "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-    "A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-    "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
-    "C": ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
-    "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
-    "I": ["11111", "00100", "00100", "00100", "00100", "00100", "11111"],
-    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-    "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
-    "D": ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
-    ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
-    " ": ["00000"] * 7,
+# Compact 5x7 letterforms, just the characters the caption needs.
+GLYPHS = {
+    "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+    "C": ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
+    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
+    "I": ("11111", "00100", "00100", "00100", "00100", "00100", "11111"),
+    "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+    "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
+    "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+    " ": ("00000",) * 7,
 }
 
 
-def draw_text(cv, text, cx, y, scale, c):
-    width = len(text) * 6 * scale - scale
-    x = cx - width // 2
-    for ch in text:
-        glyph = FONT[ch]
-        for gy, row in enumerate(glyph):
-            for gx, bit in enumerate(row):
+def paint_caption(canvas, text, centre_x, top, scale, colour):
+    total = len(text) * 6 * scale - scale
+    cursor = centre_x - total // 2
+    for character in text:
+        for row_index, row in enumerate(GLYPHS[character]):
+            for col_index, bit in enumerate(row):
                 if bit == "1":
-                    cv.rect(x + gx * scale, y + gy * scale,
-                            x + (gx + 1) * scale, y + (gy + 1) * scale, c)
-        x += 6 * scale
+                    canvas.box(cursor + col_index * scale,
+                               top + row_index * scale,
+                               cursor + (col_index + 1) * scale,
+                               top + (row_index + 1) * scale, colour)
+        cursor += 6 * scale
 
 
-def draw():
-    cv = Canvas()
-    # --- warm kitchen -------------------------------------------------
-    cv.rect(0, 0, W, H, WALL)
-    for y in range(0, 800, 128):          # tile grout
-        cv.rect(0, y, W, y + 5, TILE)
-    for x in range(0, W, 170):
-        cv.rect(x, 0, x + 5, 800, TILE)
-    # window, left
-    cv.rrect(52, 70, 252, 330, 18, WOOD_D)
-    cv.rrect(72, 90, 232, 310, 12, (174, 222, 235))
-    cv.circle(180, 150, 34, YELLOW)
-    cv.ellipse(120, 300, 90, 42, GREEN)
-    cv.ellipse(215, 315, 70, 34, (74, 138, 76))
-    cv.rect(146, 90, 158, 310, WOOD_D)
-    cv.rect(72, 194, 232, 206, WOOD_D)
-    # shelf with jars, right
-    cv.rect(756, 238, 986, 258, WOOD)
-    for jx, jc in ((782, RED), (852, YELLOW), (922, TEAL)):
-        cv.rrect(jx, 158, jx + 52, 238, 10, jc)
-        cv.rect(jx + 6, 142, jx + 46, 160, WOOD_D)
-        cv.rrect(jx + 10, 188, jx + 42, 222, 6, CREAM)
-    # hanging utensils
-    cv.line(830, 300, 830, 380, 10, STEEL)
-    cv.ellipse(830, 408, 26, 34, STEEL)
-    cv.line(916, 300, 916, 372, 10, STEEL)
-    cv.rect(894, 372, 938, 430, STEEL)
-    # counter
-    cv.rect(0, 800, W, 852, WOOD)
-    cv.rect(0, 852, W, H, WOOD_D)
-    for x in (90, 360, 640, 880):
-        cv.rrect(x, 876, x + 110, 950, 10, (92, 52, 30))
-    # flour sack + bowl on counter
-    cv.poly([(96, 800), (112, 706), (196, 706), (214, 800)], CREAM)
-    cv.rect(112, 706, 196, 736, (226, 196, 150))
-    cv.circle(154, 770, 26, FLOUR)
-    cv.ellipse(862, 792, 92, 30, RED)
-    cv.poly([(772, 792), (952, 792), (916, 838), (808, 838)], RED)
-    cv.ellipse(862, 784, 74, 20, FLOUR)
+def paint_kitchen(canvas):
+    canvas.box(0, 0, SIZE, SIZE, WALL)
+    # Offset brick-style tile courses on the back wall.
+    for row, y in enumerate(range(0, 800, 112)):
+        canvas.box(0, y, SIZE, y + 5, GROUT)
+        offset = 85 if row % 2 else 0
+        for x in range(offset, SIZE, 170):
+            canvas.box(x, y, x + 5, y + 112, GROUT)
 
-    # --- arms (behind board, in front of wall) ------------------------
-    cv.line(368, 700, 252, 420, 54, TEAL_D)     # left arm up
-    cv.line(656, 700, 792, 392, 54, TEAL_D)     # right arm up
-    cv.circle(252, 414, 40, TEAL)
-    cv.circle(792, 386, 40, TEAL)
+    # Window with morning sun and hills, upper left.
+    canvas.rounded_box(48, 64, 256, 336, 18, COUNTER_DARK)
+    canvas.rounded_box(68, 84, 236, 316, 12, SKY)
+    canvas.disc(182, 148, 34, SUN)
+    canvas.oval(118, 306, 92, 44, LEAF)
+    canvas.oval(216, 320, 72, 34, (72, 134, 74))
+    canvas.box(146, 84, 158, 316, COUNTER_DARK)
+    canvas.box(68, 194, 236, 206, COUNTER_DARK)
 
-    # --- robot body + apron -------------------------------------------
-    cv.rrect(348, 648, 676, 884, 56, TEAL)
-    cv.rrect(348, 648, 676, 700, 40, TEAL_D)
-    cv.poly([(408, 676), (616, 676), (656, 884), (368, 884)], WHITE)  # apron
-    cv.line(408, 676, 462, 610, 16, WHITE)
-    cv.line(616, 676, 562, 610, 16, WHITE)
-    cv.rrect(452, 778, 572, 856, 14, (238, 230, 214))   # apron pocket
-    cv.circle(512, 716, 17, RED)                        # heart-ish button
-    cv.circle(496, 706, 12, RED)
-    cv.circle(528, 706, 12, RED)
-    # flour dust all over the apron
-    for fx, fy, fr in ((430, 730, 30), (600, 748, 24), (512, 826, 34),
-                       (414, 838, 22), (622, 846, 26), (470, 690, 16)):
-        cv.ellipse(fx, fy, fr, fr * 0.62, FLOUR)
+    # Shelf of spice jars and hanging utensils, upper right.
+    canvas.box(748, 240, 988, 260, COUNTER)
+    for jar_x, jar_colour in ((776, BERRY), (848, GOLD), (920, TEAL)):
+        canvas.rounded_box(jar_x, 160, jar_x + 52, 240, 10, jar_colour)
+        canvas.box(jar_x + 6, 144, jar_x + 46, 162, COUNTER_DARK)
+        canvas.rounded_box(jar_x + 10, 190, jar_x + 42, 224, 6, (255, 227, 179))
+    canvas.stroke(828, 304, 828, 382, 10, STEEL)
+    canvas.oval(828, 410, 26, 34, STEEL)
+    canvas.stroke(916, 304, 916, 374, 10, STEEL)
+    canvas.box(894, 374, 938, 432, STEEL)
 
-    # --- head ----------------------------------------------------------
-    cv.circle(330, 540, 34, TEAL_D)             # ear caps
-    cv.circle(694, 540, 34, TEAL_D)
-    cv.circle(330, 540, 16, YELLOW)
-    cv.circle(694, 540, 16, YELLOW)
-    cv.line(512, 452, 512, 404, 14, TEAL_D)     # antenna (bent by pride)
-    cv.line(512, 404, 556, 382, 14, TEAL_D)
-    cv.circle(564, 380, 20, RED)
-    cv.rrect(330, 448, 694, 668, 72, STEEL)
-    cv.rrect(356, 474, 668, 642, 56, (232, 246, 244))
-    # one big glowing eye, squinting with pride: lid pressed down over it
-    cv.circle(512, 548, 86, TEAL_D)
-    cv.circle(512, 548, 74, GLOW)
-    cv.circle(512, 556, 38, DARK)
-    cv.circle(528, 538, 13, WHITE)
-    cv.poly([(420, 470), (604, 470), (604, 528), (512, 556), (420, 528)],
-            (232, 246, 244))                    # lowered eyelid
-    cv.arc(512, 548, 84, 195, 345, 13, TEAL_D)  # squint line
-    # proud little smile + blush
-    cv.arc(512, 622, 30, 25, 155, 10, DARK)
-    cv.ellipse(406, 600, 30, 16, PINK)
-    cv.ellipse(618, 600, 30, 16, PINK)
-    # flour dusted across the face
-    for fx, fy, fr in ((392, 500, 34), (636, 492, 28), (452, 626, 26),
-                       (596, 632, 30), (512, 482, 20), (368, 574, 20)):
-        cv.ellipse(fx, fy, fr, fr * 0.6, FLOUR)
-    # chef hat, squashed sideways
-    cv.ellipse(430, 448, 92, 52, WHITE)
-    cv.ellipse(512, 424, 84, 58, WHITE)
-    cv.ellipse(592, 450, 74, 46, WHITE)
-    cv.rect(404, 448, 620, 486, WHITE)
-    cv.rect(404, 474, 620, 486, (226, 220, 205))
+    # Worktop and cupboard fronts along the bottom.
+    canvas.box(0, 800, SIZE, 854, COUNTER)
+    canvas.box(0, 854, SIZE, SIZE, COUNTER_DARK)
+    for door_x in (84, 356, 636, 876):
+        canvas.rounded_box(door_x, 878, door_x + 108, 950, 10, (92, 52, 30))
 
-    # --- board, tilted, loaf sliding toward the low end ---------------
-    cv.poly([(168, 392), (856, 318), (872, 356), (184, 430)], WOOD)
-    cv.poly([(184, 430), (872, 356), (872, 372), (184, 446)], WOOD_D)
-    cv.circle(252, 398, 34, TEAL)               # hands gripping board
-    cv.circle(792, 370, 34, TEAL)
-    for hx, hy in ((228, 382), (252, 376), (276, 380),
-                   (768, 354), (792, 348), (816, 352)):
-        cv.circle(hx, hy, 15, TEAL)
-
-    # --- the hilariously lopsided loaf --------------------------------
-    # main mass leaning right, sagging bulge drooping over the board edge
-    cv.ellipse(520, 286, 272, 122, CRUST_D)     # dark baked rim
-    cv.ellipse(520, 262, 268, 130, CRUST)
-    cv.ellipse(742, 292, 128, 104, CRUST)       # heavy drooping end
-    cv.ellipse(300, 292, 104, 78, CRUST)        # skinny tail end
-    cv.ellipse(510, 232, 236, 104, CRUST_L)
-    cv.ellipse(724, 264, 104, 78, CRUST_L)
-    cv.ellipse(818, 378, 64, 58, CRUST)         # bulge spilling past board
-    cv.ellipse(818, 362, 48, 38, CRUST_L)
-    # flour dusting on top + score marks
-    for fx, fy, fr in ((420, 178, 52), (566, 162, 58), (688, 200, 42),
-                       (330, 226, 32)):
-        cv.ellipse(fx, fy, fr, fr * 0.4, (255, 242, 218))
-    for sx, sy in ((400, 232), (512, 214), (624, 226)):
-        cv.line(sx - 38, sy + 14, sx + 38, sy - 14, 17, CRUST_D)
-        cv.line(sx - 34, sy + 8, sx + 34, sy - 18, 9, (255, 236, 200))
-    # fresh-baked steam curls rising off the crust
-    for sx, sy in ((452, 128), (566, 112), (664, 136)):
-        cv.arc(sx, sy, 22, 200, 340, 9, WHITE)
-        cv.arc(sx + 8, sy - 34, 16, 20, 170, 8, (255, 248, 232))
-    # motion / wobble marks: it is about to slide
-    for mx, my in ((872, 250), (898, 300), (866, 200)):
-        cv.arc(mx, my, 26, -60, 60, 9, RED)
-    cv.line(150, 330, 196, 318, 9, RED)
-    cv.line(142, 366, 192, 356, 9, RED)
-    # flour puffs in the air
-    for fx, fy, fr in ((210, 520, 26), (820, 520, 30), (742, 620, 20),
-                       (268, 640, 18), (872, 660, 22), (150, 660, 20)):
-        cv.circle(fx, fy, fr, FLOUR)
-        cv.circle(fx + fr, fy + 8, fr * 0.66, FLOUR)
-        cv.circle(fx - fr, fy + 10, fr * 0.6, FLOUR)
-
-    # celebratory sparkles around the hoisted loaf
-    for px, py in ((196, 168), (848, 150), (512, 74), (116, 262), (928, 452)):
-        cv.line(px - 18, py, px + 18, py, 7, YELLOW)
-        cv.line(px, py - 18, px, py + 18, 7, YELLOW)
-        cv.circle(px, py, 6, WHITE)
-    # --- caption --------------------------------------------------------
-    cv.rrect(212, 922, 812, 1002, 20, DARK)
-    draw_text(cv, "LOAF ACHIEVED.", 512, 940, 6, YELLOW)
-    return cv
+    # Open flour sack on the left of the worktop, mixing bowl on the right.
+    canvas.polygon([(92, 802), (110, 704), (198, 704), (216, 802)], (255, 227, 179))
+    canvas.box(110, 704, 198, 736, (226, 196, 150))
+    canvas.disc(154, 768, 27, FLOUR)
+    canvas.oval(862, 794, 94, 30, BERRY)
+    canvas.polygon([(770, 794), (954, 794), (916, 840), (808, 840)], BERRY)
+    canvas.oval(862, 786, 76, 20, FLOUR)
 
 
-def encode_png(cv):
+def paint_robot(canvas):
+    # Raised arms first, so the torso and board overlap their roots.
+    canvas.stroke(372, 706, 246, 392, 54, TEAL_DARK)
+    canvas.stroke(652, 706, 800, 448, 54, TEAL_DARK)
+    canvas.disc(246, 386, 40, TEAL)
+    canvas.disc(800, 442, 40, TEAL)
+
+    # Rounded teal torso wearing a cream apron.
+    canvas.rounded_box(348, 646, 676, 886, 56, TEAL)
+    canvas.rounded_box(348, 646, 676, 702, 40, TEAL_DARK)
+    canvas.polygon([(410, 676), (614, 676), (658, 886), (366, 886)], PAPER)
+    canvas.stroke(410, 676, 464, 608, 16, PAPER)
+    canvas.stroke(614, 676, 560, 608, 16, PAPER)
+    canvas.rounded_box(454, 780, 570, 858, 14, (238, 230, 214))
+    # Little red heart badge on the apron bib.
+    canvas.disc(498, 708, 13, BERRY)
+    canvas.disc(526, 708, 13, BERRY)
+    canvas.polygon([(486, 714), (538, 714), (512, 748)], BERRY)
+    # Flour dusted all over the apron.
+    for fx, fy, fr in ((432, 736, 32), (600, 752, 25), (512, 830, 36),
+                       (416, 842, 23), (622, 848, 27), (472, 692, 17)):
+        canvas.blotch(fx, fy, fr, FLOUR)
+
+    # Head: ear caps, a bent antenna, steel shell and pale face plate.
+    canvas.disc(330, 542, 34, TEAL_DARK)
+    canvas.disc(694, 542, 34, TEAL_DARK)
+    canvas.disc(330, 542, 16, GOLD)
+    canvas.disc(694, 542, 16, GOLD)
+    canvas.stroke(512, 452, 512, 408, 14, TEAL_DARK)
+    canvas.stroke(512, 408, 558, 386, 14, TEAL_DARK)
+    canvas.disc(566, 384, 20, BERRY)
+    canvas.rounded_box(330, 448, 694, 670, 72, STEEL)
+    canvas.rounded_box(356, 474, 668, 644, 56, FACE)
+
+    # One big glowing eye, lid pressed down in a proud squint.
+    canvas.disc(512, 550, 86, TEAL_DARK)
+    canvas.disc(512, 550, 74, GLOW)
+    canvas.disc(512, 560, 38, INK)
+    canvas.disc(529, 542, 13, FLOUR)
+    canvas.polygon([(420, 470), (604, 470), (604, 530), (512, 560), (420, 530)], FACE)
+    canvas.arc(512, 550, 84, 195, 345, 13, TEAL_DARK)
+    # Smug little smile and blush cheeks.
+    canvas.arc(512, 622, 30, 25, 155, 10, INK)
+    canvas.oval(404, 602, 30, 16, BLUSH)
+    canvas.oval(620, 602, 30, 16, BLUSH)
+    # Flour smears across the face plate.
+    for fx, fy, fr in ((394, 502, 35), (636, 494, 29), (450, 628, 27),
+                       (596, 634, 31), (512, 484, 21), (368, 576, 21)):
+        canvas.blotch(fx, fy, fr, FLOUR)
+
+    # Squashed chef hat slipping sideways.
+    canvas.oval(428, 450, 94, 52, PAPER)
+    canvas.oval(512, 424, 86, 58, PAPER)
+    canvas.oval(594, 452, 76, 46, PAPER)
+    canvas.box(402, 448, 622, 488, PAPER)
+    canvas.box(402, 476, 622, 488, (226, 220, 205))
+
+
+def paint_board_and_loaf(canvas):
+    # Golden sunburst rays behind the trophy loaf, peeking past its crust.
+    for angle_deg in range(-165, 16, 18):
+        angle = math.radians(angle_deg)
+        canvas.stroke(512 + 300 * math.cos(angle), 272 + 150 * math.sin(angle),
+                      512 + 368 * math.cos(angle), 272 + 196 * math.sin(angle),
+                      13, GOLD)
+    # Board tilted down toward the right; the loaf is sliding that way.
+    canvas.polygon([(164, 348), (860, 424), (846, 464), (150, 388)], COUNTER)
+    canvas.polygon([(150, 388), (846, 464), (846, 480), (150, 404)], COUNTER_DARK)
+    # Hands gripping the board, fingers curled over the top edge.
+    canvas.disc(246, 372, 34, TEAL)
+    canvas.disc(800, 446, 34, TEAL)
+    for hx, hy in ((222, 356), (246, 350), (270, 354),
+                   (776, 430), (800, 424), (824, 428)):
+        canvas.disc(hx, hy, 15, TEAL)
+
+    # The lopsided loaf: skinny tail on the left, huge heavy end on the
+    # right drooping and bulging past the board's low edge.
+    canvas.oval(512, 302, 276, 124, CRUST_DARK)
+    canvas.oval(512, 278, 272, 130, CRUST)
+    canvas.oval(306, 306, 102, 76, CRUST)
+    canvas.oval(736, 318, 130, 106, CRUST)
+    canvas.oval(504, 246, 238, 104, CRUST_LIGHT)
+    canvas.oval(720, 290, 106, 80, CRUST_LIGHT)
+    canvas.oval(824, 430, 64, 58, CRUST)
+    canvas.oval(824, 414, 48, 38, CRUST_LIGHT)
+    # Flour dusting and three score marks along the top.
+    for fx, fy, fr in ((416, 190, 54), (564, 174, 60), (688, 214, 44),
+                       (330, 240, 33)):
+        canvas.oval(fx, fy, fr, fr * 0.4, (255, 242, 218))
+    for sx, sy in ((398, 246), (512, 228), (626, 242)):
+        canvas.stroke(sx - 38, sy + 14, sx + 38, sy - 14, 17, CRUST_DARK)
+        canvas.stroke(sx - 34, sy + 8, sx + 34, sy - 18, 9, CRUMB)
+
+    # Steam curls off the fresh crust.
+    for sx, sy in ((452, 140), (568, 124), (668, 150)):
+        canvas.arc(sx, sy, 22, 200, 340, 9, FLOUR)
+        canvas.arc(sx + 8, sy - 34, 16, 20, 170, 8, (255, 248, 232))
+    # Wobble marks: one more tilt and it slides off.
+    for mx, my in ((884, 300), (904, 356), (872, 244)):
+        canvas.arc(mx, my, 26, -60, 60, 9, BERRY)
+    canvas.stroke(140, 300, 188, 292, 9, BERRY)
+    canvas.stroke(132, 338, 182, 330, 9, BERRY)
+
+
+def paint_finish(canvas):
+    # Flour puffs drifting in the air around the robot.
+    for fx, fy, fr in ((206, 530, 26), (824, 560, 30), (748, 646, 20),
+                       (264, 652, 18), (876, 684, 22), (146, 676, 20)):
+        canvas.disc(fx, fy, fr, FLOUR)
+        canvas.disc(fx + fr, fy + 8, fr * 0.66, FLOUR)
+        canvas.disc(fx - fr, fy + 10, fr * 0.6, FLOUR)
+    # Celebratory sparkles around the hoisted loaf.
+    for px, py in ((188, 176), (852, 164), (512, 66), (108, 268), (934, 486)):
+        canvas.stroke(px - 18, py, px + 18, py, 7, GOLD)
+        canvas.stroke(px, py - 18, px, py + 18, 7, GOLD)
+        canvas.disc(px, py, 6, FLOUR)
+    # Caption banner across the cupboard fronts.
+    canvas.rounded_box(216, 920, 808, 1002, 20, INK)
+    paint_caption(canvas, "LOAF ACHIEVED", 512, 943, 6, GOLD)
+
+
+def render():
+    canvas = Raster()
+    paint_kitchen(canvas)
+    paint_robot(canvas)
+    paint_board_and_loaf(canvas)
+    paint_finish(canvas)
+    return canvas
+
+
+def png_bytes(canvas):
+    """Encode the RGB buffer as PNG: IHDR, one zlib IDAT, IEND."""
+    stride = canvas.width * 3
     raw = bytearray()
-    stride = W * 3
-    for y in range(H):
-        raw.append(0)  # filter: none
-        raw += cv.px[y * stride:(y + 1) * stride]
+    for y in range(canvas.height):
+        raw.append(0)  # filter type: none
+        raw += canvas.pixels[y * stride:(y + 1) * stride]
 
-    def chunk(tag, data):
-        return (struct.pack(">I", len(data)) + tag + data
-                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+    def chunk(tag, payload):
+        return (struct.pack(">I", len(payload)) + tag + payload
+                + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF))
 
-    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)  # 8-bit RGB
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+    header = struct.pack(">IIBBBBB", canvas.width, canvas.height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
             + chunk(b"IEND", b""))
 
 
 def main():
-    data = encode_png(draw())
-    assert len(data) <= 1024 * 1024, f"PNG too large: {len(data)} bytes"
-    for out_dir in ("/output", os.path.join(os.getcwd(), "output")):
+    data = png_bytes(render())
+    if len(data) > 1024 * 1024:
+        raise ValueError(f"PNG too large: {len(data)} bytes")
+    for directory in ("/output", os.path.join(os.getcwd(), "output")):
         try:
-            os.makedirs(out_dir, exist_ok=True)
-            path = os.path.join(out_dir, "entry.png")
-            with open(path, "wb") as fh:
-                fh.write(data)
-            print(f"wrote {path} ({len(data)} bytes, {W}x{H})")
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, "entry.png")
+            with open(path, "wb") as handle:
+                handle.write(data)
+            print(f"wrote {path} ({len(data)} bytes, {SIZE}x{SIZE})")
             return path
         except OSError:
             continue
